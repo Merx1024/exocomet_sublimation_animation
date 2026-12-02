@@ -1,1 +1,685 @@
-hi
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Exocomet Sublimation</title>
+<style>
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+html, body {
+  width: 100%; height: 100vh;
+  background: #05060b;
+  color: #d0dce8;
+  font-family: 'Georgia', serif;
+  overflow: hidden;
+  user-select: none;
+}
+body {
+  display: flex;
+  flex-direction: column;
+  padding: 16px 22px 12px;
+  gap: 10px;
+}
+#stage {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 0.5px solid rgba(255,255,255,0.10);
+  background: #05060b;
+}
+#stage canvas {
+  position: absolute; inset: 0;
+  width: 100%; height: 100%;
+  display: block;
+}
+#controls {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  background: rgba(255,255,255,0.03);
+  border: 0.5px solid rgba(255,255,255,0.10);
+  border-radius: 6px;
+  padding: 8px 14px;
+}
+.ctrl {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-family: 'Courier New', monospace;
+  font-size: 10px;
+  color: rgba(208,220,232,0.50);
+  white-space: nowrap;
+}
+.ctrl-val {
+  font-size: 10px;
+  font-weight: 700;
+  color: #d0dce8;
+  min-width: 36px;
+}
+input[type=range] {
+  -webkit-appearance: none;
+  width: 90px; height: 3px;
+  background: rgba(255,255,255,0.15);
+  border-radius: 2px;
+  outline: none;
+  cursor: pointer;
+}
+input[type=range]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 11px; height: 11px;
+  border-radius: 50%;
+  background: #7bb8e8;
+  cursor: pointer;
+}
+button {
+  font-family: 'Courier New', monospace;
+  font-size: 10px;
+  padding: 4px 13px;
+  border-radius: 4px;
+  border: 0.5px solid rgba(255,255,255,0.18);
+  background: rgba(255,255,255,0.07);
+  color: #d0dce8;
+  cursor: pointer;
+  letter-spacing: 0.04em;
+}
+button:hover { background: rgba(255,255,255,0.12); }
+button.active { background: rgba(123,184,232,0.15); border-color: rgba(123,184,232,0.45); color: #7bb8e8; }
+</style>
+</head>
+<body>
+
+<div id="stage">
+  <canvas id="bg"></canvas>
+  <canvas id="fg"></canvas>
+</div>
+
+<div id="controls">
+  <button id="pbtn" class="active">&#9646;&#9646; Pause</button>
+  <div class="ctrl">Speed
+    <input type="range" id="spd" min="0.25" max="2" step="0.05" value="1">
+    <span class="ctrl-val" id="spdv">1.00×</span>
+  </div>
+  <div class="ctrl">Activity
+    <input type="range" id="act" min="0.2" max="2" step="0.05" value="1">
+    <span class="ctrl-val" id="actv">1.00</span>
+  </div>
+  <button id="obtn" class="active">Outbursts: on</button>
+  <div class="ctrl">Sky-plane motion
+    <input type="range" id="orb" min="-1" max="1" step="0.05" value="1">
+    <span class="ctrl-val" id="orbv">&#8593; 1.00</span>
+  </div>
+  <button id="sbtn">Star: left</button>
+  <button id="lbtn" class="active">Labels: on</button>
+</div>
+
+<script>
+/* ──────────────────────────────────────────────────────────────────────────
+   EXOCOMET SUBLIMATION — what's modelled (qualitatively, not to scale)
+
+   • Nucleus: dark (albedo ~4%), irregular, rotating. Ices only sublimate on
+     the sunlit side; discrete active areas produce jets that switch on as
+     they rotate into daylight and off at the terminator.
+   • Gas coma: molecules leave at ~1 km/s, mostly sunward, and are destroyed
+     by photodissociation within a lifetime τ. Drawn faintly green, by analogy
+     with Solar System comets (C₂ fluorescence) — exocomet colours are unobserved.
+   • Ion tail: a fraction of the gas is photo-ionised, picked up by the
+     stellar wind's magnetic field and swept straight away from the star, far
+     faster than the dust. Blue. Kinks travel down it (wind gusts).
+   • Dust tail: grains dragged out by the gas feel radiation pressure
+     β = F_rad / F_grav (small grains → large β). Each grain accelerates
+     anti-starward; older grains lag behind the orbit, so the tail is broad,
+     curved and sits on the trailing side. Grains launched sunward stop and
+     fall back, giving the sunward "fountain" envelope. Yellow-white
+     (reflected starlight).
+   • Sky-plane motion (slider): the part of the comet's orbital velocity that
+     lies across the star line, as seen by us. Moving up → older dust is left
+     behind below, so the dust tail curves below the ion tail; moving down →
+     above; edge-on (motion along our line of sight / the star line) → the
+     dust tail lies almost on top of the ion tail. The tail drifts to its new
+     position over ~5–10 s. The ion tail always points straight away from the star.
+   • Loop: nucleus rotation (10 s) and outburst cycle (20 s) repeat exactly.
+   ────────────────────────────────────────────────────────────────────────── */
+
+var CFG = {
+  rotPeriod:   10,     /* s, nucleus rotation (display) */
+  loopPeriod:  20,     /* s, outburst cycle */
+  dustRate:    420,    /* grains / s at activity 1 */
+  gasRate:     260,
+  ionRate:     700,    /* ions born directly in inner coma */
+  ionFromGas:  0.35,   /* fraction of dissociated gas that becomes ions */
+  maxDust:     7000,
+  radAcc:      75,     /* radiation-pressure accel for β = 1 (px/s² × U) */
+  lagGain:     0.012,  /* dust-tail lag: sideways offset ∝ distance × grain age × sky-plane motion */
+  lagSmooth:   2.2,    /* s, time constant for the tail to follow a slider change */
+  gasLife:     2.4,    /* s, photodissociation lifetime */
+  ionAcc:      300,
+  ionVmax:     560
+};
+
+var bg = document.getElementById('bg'), bgx = bg.getContext('2d');
+var fg = document.getElementById('fg'), ctx = fg.getContext('2d');
+
+var W = 0, H = 0, U = 1;
+var N = {x: 0, y: 0}, STAR = {x: 0, y: 0};
+var S = {x: -1, y: 0}, A = {x: 1, y: 0}, P = {x: 0, y: 1}, V = {x: 0, y: -1}, L = {x: 0, y: 1};
+var sunAng = Math.PI, R = 14;
+var starRight = false, skyTarget = 1, skyMotion = 1, UP = {x: 0, y: -1}, M = 1;   /* M: +1 star on left, -1 star on right */
+var shape = [];
+
+var time = 0, speed = 1, activity = 1, playing = true, outbursts = true, labels = true;
+var dust = [], gas = [], ions = [];
+var accD = 0, accG = 0, accI = 0;
+
+function gauss() { return (Math.random() + Math.random() + Math.random() - 1.5) * 2.0; }
+
+/* ── sprites ── */
+function sprite(r, g, b, size) {
+  var c = document.createElement('canvas'); c.width = c.height = size;
+  var x = c.getContext('2d'), h = size / 2;
+  var gr = x.createRadialGradient(h, h, 0, h, h, h);
+  gr.addColorStop(0.0, 'rgba(' + r + ',' + g + ',' + b + ',1)');
+  gr.addColorStop(0.35, 'rgba(' + r + ',' + g + ',' + b + ',0.45)');
+  gr.addColorStop(1.0, 'rgba(' + r + ',' + g + ',' + b + ',0)');
+  x.fillStyle = gr; x.fillRect(0, 0, size, size);
+  return c;
+}
+var SPR_DUST = sprite(255, 226, 184, 32);
+var SPR_GAS  = sprite(165, 225, 180, 32);
+var dcv = document.createElement('canvas'), dctx = dcv.getContext('2d');   /* half-res dust layer */
+var DS = 0.5;
+
+/* ── layout ── */
+function resize() {
+  var dpr = window.devicePixelRatio || 1;
+  var st = document.getElementById('stage');
+  W = st.clientWidth; H = st.clientHeight;
+  [bg, fg].forEach(function(c) { c.width = Math.round(W * dpr); c.height = Math.round(H * dpr); });
+  bgx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  dcv.width = Math.max(1, Math.round(W * DS)); dcv.height = Math.max(1, Math.round(H * DS));
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  U = Math.max(0.45, Math.min(W / 1400, H / 760));
+
+  M    = starRight ? -1 : 1;
+  N    = starRight ? {x: W * 0.75, y: H * 0.50} : {x: W * 0.25, y: H * 0.50};
+  STAR = starRight ? {x: W * 1.16, y: H * 0.36} : {x: -W * 0.16, y: H * 0.36};
+  var dx = STAR.x - N.x, dy = STAR.y - N.y, d = Math.hypot(dx, dy);
+  S = {x: dx / d, y: dy / d};                 /* toward star */
+  A = {x: -S.x, y: -S.y};                     /* anti-star */
+  P = {x: -A.y, y: A.x};                      /* perpendicular (screen-down side) */
+  UP = {x: A.y, y: -A.x};
+  if (UP.y > 0) UP = {x: -UP.x, y: -UP.y};   /* screen-up perpendicular to the star line */
+  sunAng = Math.atan2(S.y, S.x);
+  R = 15 * U;
+
+  shape = [];
+  for (var i = 0; i < 48; i++) {
+    var a = i / 48 * Math.PI * 2;
+    shape.push(R * (1 + 0.22 * Math.sin(2 * a + 0.7) + 0.10 * Math.sin(3 * a + 2.1) + 0.06 * Math.sin(5 * a + 0.4)));
+  }
+
+  drawBackground();
+  dust = []; gas = []; ions = [];
+  for (var k = 0; k < 450; k++) step(1 / 30);   /* pre-warm ~15 s so tails exist at start */
+}
+window.addEventListener('resize', function() { clearTimeout(resize._t); resize._t = setTimeout(resize, 60); });
+
+/* ── background: field stars + host star off-screen ── */
+function drawBackground() {
+  bgx.fillStyle = '#05060b'; bgx.fillRect(0, 0, W, H);
+  var seed = 7;
+  function rnd() { seed = (seed * 16807) % 2147483647; return seed / 2147483647; }
+  for (var i = 0; i < Math.round(W * H / 2600); i++) {
+    var x = rnd() * W, y = rnd() * H, m = Math.pow(rnd(), 3);
+    var c = rnd();
+    var col = c < 0.15 ? '200,215,255' : c < 0.25 ? '255,225,200' : '235,238,245';
+    bgx.fillStyle = 'rgba(' + col + ',' + (0.15 + 0.7 * m) + ')';
+    bgx.beginPath(); bgx.arc(x, y, 0.4 + 1.1 * m, 0, Math.PI * 2); bgx.fill();
+  }
+  var r = Math.max(W, H) * 0.75;
+  var g = bgx.createRadialGradient(STAR.x, STAR.y, 0, STAR.x, STAR.y, r);
+  g.addColorStop(0.00, 'rgba(255,252,240,1)');
+  g.addColorStop(0.10, 'rgba(255,246,225,0.85)');
+  g.addColorStop(0.20, 'rgba(255,232,190,0.30)');
+  g.addColorStop(0.40, 'rgba(255,210,150,0.09)');
+  g.addColorStop(0.70, 'rgba(255,190,120,0.025)');
+  g.addColorStop(1.00, 'rgba(255,180,110,0)');
+  bgx.fillStyle = g; bgx.fillRect(0, 0, W, H);
+}
+
+/* ── nucleus surface helpers ── */
+function rot() { return time * Math.PI * 2 / CFG.rotPeriod; }
+function surfR(bodyAng) {
+  var a = ((bodyAng % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+  var f = a / (Math.PI * 2) * shape.length, i = Math.floor(f) % shape.length, j = (i + 1) % shape.length;
+  return shape[i] * (1 - (f - Math.floor(f))) + shape[j] * (f - Math.floor(f));
+}
+var JETS = [0.4, 2.3, 4.1];      /* active-area body longitudes */
+function jetStates() {
+  var r = rot(), out = [];
+  for (var i = 0; i < JETS.length; i++) {
+    var wa = JETS[i] + r;
+    var c = Math.cos(wa - sunAng);                    /* sunlight on the source */
+    out.push({ang: wa, rr: surfR(JETS[i]), on: Math.max(0, c - 0.1) / 0.9});
+  }
+  return out;
+}
+function outburst(tl) {
+  if (!outbursts) return 0;
+  var d = (tl - 12.0) / 0.45;
+  return 2.5 * Math.exp(-d * d);
+}
+function surfacePoint(ang) {
+  var rr = surfR(ang - rot());
+  return {x: N.x + Math.cos(ang) * rr, y: N.y + Math.sin(ang) * rr};
+}
+
+/* ── simulation step ── */
+function step(dt) {
+  time += dt;
+  skyMotion += (skyTarget - skyMotion) * (1 - Math.exp(-dt / CFG.lagSmooth));
+  var tl  = time % CFG.loopPeriod;
+  var ob  = outburst(tl);
+  var act = activity * (1 + ob);
+  var jets = jetStates();
+  var jetSum = 0; jets.forEach(function(j) { jetSum += j.on; });
+
+  /* emission */
+  accD += CFG.dustRate * act * dt;
+  accG += CFG.gasRate  * act * dt;
+  accI += CFG.ionRate  * act * dt;
+
+  while (accD >= 1) {
+    accD -= 1;
+    if (dust.length >= CFG.maxDust) continue;
+    var ang;
+    if (jetSum > 0.05 && Math.random() < 0.55) {
+      var pick = Math.random() * jetSum, j = 0;
+      while (j < jets.length - 1 && pick > jets[j].on) { pick -= jets[j].on; j++; }
+      ang = jets[j].ang + gauss() * 0.16;
+    } else {
+      ang = sunAng + (Math.random() - 0.5) * 2.3;     /* diffuse dayside emission */
+    }
+    var beta = Math.pow(10, -1.7 * Math.random());     /* 0.02 – 1, log-uniform */
+    var sp = 34 * Math.sqrt(beta) * (0.75 + 0.5 * Math.random()) * U * (1 + 0.18 * ob);
+    var p0 = surfacePoint(ang);
+    dust.push({x: p0.x, y: p0.y, vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp,
+               b: beta, age: 0, br: 0.022 + 0.032 * (1 - Math.sqrt(beta)), sz: (3.0 + 4.0 * (1 - Math.sqrt(beta))) * U});
+  }
+
+  while (accG >= 1) {
+    accG -= 1;
+    var ga = Math.random() < 0.25 && jetSum > 0.05 ? jets[Math.floor(Math.random() * 3)].ang + gauss() * 0.3
+                                                    : sunAng + gauss() * 1.15;
+    var gs = (26 + 14 * Math.random()) * U * (1 + 0.25 * ob);
+    var gp = surfacePoint(ga);
+    gas.push({x: gp.x, y: gp.y, vx: Math.cos(ga) * gs, vy: Math.sin(ga) * gs, age: 0,
+              life: -Math.log(1 - Math.random()) * CFG.gasLife});
+  }
+
+  while (accI >= 1) {
+    accI -= 1;
+    var ia = Math.random() * Math.PI * 2, ir = Math.random() * 22 * U;
+    spawnIon(N.x + Math.cos(ia) * ir, N.y + Math.sin(ia) * ir, 0, 0);
+  }
+
+  /* dust: radiation pressure along a direction that rotates toward the
+     trailing side with grain age (older grains = older anti-star direction) */
+  for (var i = dust.length - 1; i >= 0; i--) {
+    var d = dust[i];
+    d.age += dt;
+    var ax = A.x * d.b * CFG.radAcc * U;      /* radiation pressure: straight anti-star */
+    var ay = A.y * d.b * CFG.radAcc * U;      /* (orbital lag is applied at render time) */
+    d.vx += ax * dt; d.vy += ay * dt;
+    d.x  += d.vx * dt; d.y += d.vy * dt;
+    if (d.x > W + 40 || d.y > H + 40 || d.y < -40 || d.x < -40 || d.age > 32) {
+      dust[i] = dust[dust.length - 1]; dust.pop();
+    }
+  }
+
+  /* gas: free expansion, slight anti-star push; dies by photodissociation */
+  for (i = gas.length - 1; i >= 0; i--) {
+    var g = gas[i];
+    g.age += dt;
+    g.vx += A.x * 6 * U * dt; g.vy += A.y * 6 * U * dt;
+    g.x += g.vx * dt; g.y += g.vy * dt;
+    if (g.age > g.life) {
+      if (Math.random() < CFG.ionFromGas) spawnIon(g.x, g.y, g.vx, g.vy);
+      gas[i] = gas[gas.length - 1]; gas.pop();
+    }
+  }
+
+  /* ions: picked up by the wind, funnelled into thin rays along the anti-star axis */
+  for (i = ions.length - 1; i >= 0; i--) {
+    var o = ions[i];
+    o.age += dt;
+    o.va = Math.min(CFG.ionVmax * U, o.va + CFG.ionAcc * U * dt);
+    var target = o.ray * Math.max(0, o.al) + o.off;
+    o.vp += ((target - o.pp) * 6.0 - o.vp * 4.0) * dt;
+    o.al += o.va * dt; o.pp += o.vp * dt;
+    if (o.al > W * 1.2 || o.age > 6) { ions[i] = ions[ions.length - 1]; ions.pop(); }
+  }
+}
+
+var RAYS = [-0.050, -0.030, -0.016, -0.006, 0.0, 0.008, 0.018, 0.032, 0.048];
+function spawnIon(x, y, vx, vy) {
+  var rx = x - N.x, ry = y - N.y;
+  ions.push({
+    al: rx * A.x + ry * A.y, pp: rx * P.x + ry * P.y,
+    va: vx * A.x + vy * A.y, vp: vx * P.x + vy * P.y,
+    ray: RAYS[Math.floor(Math.random() * RAYS.length)] + gauss() * 0.003,
+    off: gauss() * 2.5 * U, age: 0
+  });
+}
+
+/* ── render ── */
+function render() {
+  ctx.clearRect(0, 0, W, H);
+  var tl = time % CFG.loopPeriod, ob = outburst(tl);
+  var glowAct = Math.min(2.2, activity * (1 + 0.6 * ob));
+
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+
+  /* soft ion glow along the anti-star axis */
+  var iL = W * 1.1;
+  var ig = ctx.createLinearGradient(N.x, N.y, N.x + A.x * iL, N.y + A.y * iL);
+  ig.addColorStop(0, 'rgba(90,150,255,' + (0.16 * Math.min(1.5, glowAct)) + ')');
+  ig.addColorStop(0.5, 'rgba(90,150,255,' + (0.05 * Math.min(1.5, glowAct)) + ')');
+  ig.addColorStop(1, 'rgba(90,150,255,0)');
+  ctx.strokeStyle = ig; ctx.lineCap = 'round';
+  ctx.lineWidth = 7 * U;
+  ctx.beginPath(); ctx.moveTo(N.x, N.y); ctx.lineTo(N.x + A.x * iL, N.y + A.y * iL); ctx.stroke();
+  ctx.lineWidth = 2 * U;
+  ctx.stroke();
+
+  /* orbital lag: older grains fall behind the comet's sky-plane motion, so the
+     tail is displaced to the trailing side by ~ distance × age */
+  var lagK = -skyMotion * CFG.lagGain;
+  for (var q0 = 0; q0 < dust.length; q0++) {
+    var dd = dust[q0];
+    var alo = Math.max(0, (dd.x - N.x) * A.x + (dd.y - N.y) * A.y);
+    var off = lagK * alo * dd.age;
+    dd.rx = dd.x + UP.x * off; dd.ry = dd.y + UP.y * off;
+  }
+
+  /* dust: drawn at half resolution, then blurred up into a smooth glow */
+  dctx.setTransform(1, 0, 0, 1, 0, 0);
+  dctx.clearRect(0, 0, dcv.width, dcv.height);
+  dctx.globalCompositeOperation = 'lighter';
+  for (var i = 0; i < dust.length; i++) {
+    var d = dust[i];
+    var a = d.br * Math.min(1, d.age / 2.5) * Math.exp(-d.age / 22);
+    if (a < 0.004) continue;
+    dctx.globalAlpha = a;
+    var sz = d.sz * DS * (1 + d.age * 0.16);   /* grains disperse with time */
+    dctx.drawImage(SPR_DUST, d.rx * DS - sz, d.ry * DS - sz, sz * 2, sz * 2);
+  }
+  dctx.globalAlpha = 1;
+  ctx.filter = 'blur(' + (4 * U).toFixed(1) + 'px)';
+  ctx.drawImage(dcv, 0, 0, W, H);
+  ctx.drawImage(dcv, 0, 0, W, H);      /* second pass = brighter, still smooth */
+  ctx.filter = 'none';
+  ctx.globalAlpha = 0.3;
+  ctx.drawImage(dcv, 0, 0, W, H);      /* a little un-blurred grain on top */      /* a little un-blurred grain on top */
+  ctx.globalAlpha = 1;
+
+  /* gas coma (faint green) */
+  var gsz = 7 * U;
+  for (i = 0; i < gas.length; i++) {
+    var g = gas[i];
+    var ga = 0.07 * Math.min(1, g.age * 4) * Math.max(0, 1 - g.age / g.life);
+    ctx.globalAlpha = ga;
+    ctx.drawImage(SPR_GAS, g.x - gsz, g.y - gsz, gsz * 2, gsz * 2);
+  }
+  ctx.globalAlpha = 1;
+
+  /* ion tail: streaks, with kinks travelling down the tail */
+  var buckets = [[], [], [], [], []];
+  for (i = 0; i < ions.length; i++) {
+    var o = ions[i];
+    if (o.al < 0) continue;
+    var fa = Math.min(1, o.age / 0.9) * Math.exp(-o.al / (0.75 * W));
+    var bi = Math.min(4, Math.floor(fa * 5));
+    if (fa < 0.03) continue;
+    buckets[bi].push(o);
+  }
+  ctx.lineCap = 'round';
+  ctx.lineWidth = 0.9 * U;
+  for (var b = 0; b < 5; b++) {
+    if (!buckets[b].length) continue;
+    ctx.strokeStyle = 'rgba(120,175,255,' + (0.05 + 0.08 * b) + ')';
+    ctx.beginPath();
+    for (var k = 0; k < buckets[b].length; k++) {
+      var q = buckets[b][k];
+      var wave = 16 * U * Math.pow(q.al / (0.6 * W), 1.4) * Math.sin(q.al / (170 * U) - time * 2.1);
+      var pp = q.pp + wave;
+      var x = N.x + A.x * q.al + P.x * pp, y = N.y + A.y * q.al + P.y * pp;
+      var len = Math.min(14 * U, q.va * 0.025);
+      ctx.moveTo(x, y);
+      ctx.lineTo(x - A.x * len, y - A.y * len);
+    }
+    ctx.stroke();
+  }
+
+  /* inner coma glow */
+  var cr = 95 * U * (0.8 + 0.25 * glowAct);
+  var cg = ctx.createRadialGradient(N.x + A.x * 6 * U, N.y + A.y * 6 * U, 0, N.x + A.x * 6 * U, N.y + A.y * 6 * U, cr);
+  cg.addColorStop(0.00, 'rgba(255,250,230,' + (0.55 * Math.min(1, glowAct)) + ')');
+  cg.addColorStop(0.08, 'rgba(230,245,215,' + (0.30 * glowAct) + ')');
+  cg.addColorStop(0.30, 'rgba(190,230,190,' + (0.07 * glowAct) + ')');
+  cg.addColorStop(1.00, 'rgba(190,225,190,0)');
+  ctx.fillStyle = cg;
+  ctx.beginPath(); ctx.arc(N.x + A.x * 6 * U, N.y + A.y * 6 * U, cr, 0, Math.PI * 2); ctx.fill();
+
+  /* outburst shell */
+  if (outbursts && tl > 12 && tl < 17) {
+    var age = tl - 12, rr = (18 + 55 * age) * U;
+    ctx.strokeStyle = 'rgba(255,235,200,' + (0.22 * Math.exp(-age / 1.3)) + ')';
+    ctx.lineWidth = (6 + 10 * age) * U;
+    ctx.beginPath(); ctx.arc(N.x + A.x * rr * 0.25, N.y + A.y * rr * 0.25, rr, sunAng - 1.6, sunAng + 1.6); ctx.stroke();
+  }
+  ctx.restore();
+
+  drawNucleus();
+
+  /* glare over the nucleus (it is buried in its own coma) */
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  var hg = ctx.createRadialGradient(N.x, N.y, 0, N.x, N.y, R * 2.2);
+  hg.addColorStop(0, 'rgba(255,245,225,' + (0.18 * Math.min(1.5, glowAct)) + ')');
+  hg.addColorStop(1, 'rgba(255,245,225,0)');
+  ctx.fillStyle = hg; ctx.beginPath(); ctx.arc(N.x, N.y, R * 2.2, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+
+  if (labels) drawLabels();
+}
+
+function drawNucleus() {
+  var r = rot();
+  ctx.save();
+  ctx.beginPath();
+  for (var i = 0; i <= shape.length; i++) {
+    var k = i % shape.length, a = k / shape.length * Math.PI * 2 + r;
+    var x = N.x + Math.cos(a) * shape[k], y = N.y + Math.sin(a) * shape[k];
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+  var lg = ctx.createLinearGradient(N.x + S.x * R * 1.3, N.y + S.y * R * 1.3, N.x - S.x * R * 1.3, N.y - S.y * R * 1.3);
+  lg.addColorStop(0.00, '#a8987f');
+  lg.addColorStop(0.30, '#5e5247');
+  lg.addColorStop(0.55, '#1d1916');
+  lg.addColorStop(1.00, '#0a0908');
+  ctx.fillStyle = lg; ctx.fill();
+  ctx.clip();
+  /* surface mottling that rotates with the body */
+  for (i = 0; i < 9; i++) {
+    var ba = i * 2.39 + r, br = R * (0.25 + 0.55 * ((i * 0.37) % 1));
+    var cx = N.x + Math.cos(ba) * br, cy = N.y + Math.sin(ba) * br;
+    ctx.fillStyle = 'rgba(0,0,0,0.25)';
+    ctx.beginPath(); ctx.arc(cx, cy, R * (0.12 + 0.1 * ((i * 0.61) % 1)), 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.restore();
+
+  /* active jets: bright vents on the dayside */
+  var js = jetStates();
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  js.forEach(function(j) {
+    if (j.on <= 0) return;
+    var px = N.x + Math.cos(j.ang) * j.rr, py = N.y + Math.sin(j.ang) * j.rr;
+    var ex = px + Math.cos(j.ang) * 26 * U, ey = py + Math.sin(j.ang) * 26 * U;
+    var jg = ctx.createLinearGradient(px, py, ex, ey);
+    jg.addColorStop(0, 'rgba(255,240,215,' + (0.55 * j.on) + ')');
+    jg.addColorStop(1, 'rgba(255,240,215,0)');
+    ctx.strokeStyle = jg; ctx.lineWidth = 3 * U; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(ex, ey); ctx.stroke();
+  });
+  ctx.restore();
+}
+
+function label(tx, ty, ax, ay, text, sub, align) {
+  ctx.textAlign = align || 'left';
+  var dx = align === 'right' ? -4 : 4;
+  /* keep the text inside the frame */
+  ctx.font = '10px Courier New';
+  var tw = Math.max(sub ? ctx.measureText(sub).width : 0, 60);
+  if (ctx.textAlign === 'left'  && tx + dx + tw > W - 10) tx = W - 10 - tw - dx;
+  if (ctx.textAlign === 'right' && tx + dx - tw < 10)     tx = 10 + tw - dx;
+  ctx.strokeStyle = 'rgba(208,220,232,0.35)';
+  ctx.lineWidth = 0.8;
+  ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(tx, ty); ctx.stroke();
+  ctx.fillStyle = 'rgba(208,220,232,0.8)';
+  ctx.beginPath(); ctx.arc(ax, ay, 1.8, 0, Math.PI * 2); ctx.fill();
+  ctx.font = '12px Courier New';
+  ctx.fillStyle = 'rgba(208,220,232,0.95)';
+  ctx.fillText(text, tx + dx, ty - 4);
+  if (sub) {
+    ctx.font = '10px Courier New';
+    ctx.fillStyle = 'rgba(208,220,232,0.5)';
+    ctx.fillText(sub, tx + dx, ty + 9);
+  }
+}
+function drawLabels() {
+  ctx.save();
+  /* nucleus */
+  label(N.x - M * 40 * U, N.y + 95 * U, N.x - M * R * 0.6, N.y + R * 0.6,
+        'Nucleus', 'dark, icy, rotating · enlarged', M > 0 ? 'right' : 'left');
+  /* coma */
+  label(N.x - M * 60 * U, N.y - 130 * U, N.x - M * 30 * U, N.y - 48 * U,
+        'Coma', 'gas + dust cloud around the nucleus', M > 0 ? 'right' : 'left');
+  /* ion tail */
+  var ia = 0.62 * W;
+  var ix = N.x + A.x * ia, iy = N.y + A.y * ia;
+  var upv = {x: A.y, y: -A.x}; if (upv.y > 0) upv = {x: -upv.x, y: -upv.y};
+  label(ix + upv.x * 70 * U, iy + upv.y * 70 * U, ix, iy,
+        'Ion tail', 'ionised gas swept straight out by the stellar wind');
+  /* dust tail: centroid of the grains in a band ~40% of the way out */
+  var target = 0.36 * W, sx = 0, sy = 0, n = 0;
+  for (var i = 0; i < dust.length; i += 3) {
+    var d = dust[i], al = (d.x - N.x) * A.x + (d.y - N.y) * A.y;
+    if (Math.abs(al - target) < 30 * U && d.rx !== undefined) { sx += d.rx; sy += d.ry; n++; }
+  }
+  if (n > 10) {
+    var tx = sx / n, ty = sy / n;
+    labelDust = labelDust ? {x: labelDust.x + (tx - labelDust.x) * 0.05, y: labelDust.y + (ty - labelDust.y) * 0.05} : {x: tx, y: ty};
+  }
+  if (labelDust) {
+    var dside = skyMotion >= -0.1 ? 1 : -1;     /* put the label on the tail's outer side */
+    label(labelDust.x - M * 40 * U, labelDust.y + dside * 110 * U, labelDust.x, labelDust.y,
+          'Dust tail', 'grains pushed by radiation pressure, curving behind the orbit');
+  }
+  /* host star + orbital motion */
+  ctx.font = '11px Courier New';
+  ctx.fillStyle = 'rgba(255,245,225,0.75)';
+  if (starRight) { ctx.textAlign = 'right'; ctx.fillText('host star →', W - 12, 22); }
+  else           { ctx.textAlign = 'left';  ctx.fillText('← host star', 12, 22); }
+  ctx.textAlign = 'left';
+  var km = Math.abs(skyMotion), dir = skyMotion >= 0 ? 1 : -1;
+  var Vd = {x: UP.x * dir, y: UP.y * dir};
+  ctx.font = '10px Courier New'; ctx.fillStyle = 'rgba(208,220,232,0.55)';
+  if (km > 0.12) {
+    var r0 = 70 * U, r1 = r0 + 50 * U * km;
+    var vx = N.x + Vd.x * r1, vy = N.y + Vd.y * r1;
+    ctx.strokeStyle = 'rgba(208,220,232,' + (0.2 + 0.3 * km) + ')';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([3, 4]);
+    ctx.beginPath(); ctx.moveTo(N.x + Vd.x * r0, N.y + Vd.y * r0); ctx.lineTo(vx, vy); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.moveTo(vx, vy);
+    ctx.lineTo(vx - Vd.x * 7 - Vd.y * 4, vy - Vd.y * 7 + Vd.x * 4);
+    ctx.lineTo(vx - Vd.x * 7 + Vd.y * 4, vy - Vd.y * 7 - Vd.x * 4);
+    ctx.closePath(); ctx.fillStyle = 'rgba(208,220,232,' + (0.3 + 0.3 * km) + ')'; ctx.fill();
+    ctx.fillStyle = 'rgba(208,220,232,0.55)';
+    ctx.textAlign = M > 0 ? 'left' : 'right';     /* tail side, away from the coma label */
+    ctx.fillText('orbital motion', vx + 6 * M, vy + (dir < 0 ? 12 : -4));
+  } else {
+    ctx.textAlign = M > 0 ? 'left' : 'right';
+    ctx.fillText('orbit edge-on', N.x + M * 40 * U, N.y - 70 * U);
+  }
+
+  ctx.textAlign = 'right';
+  ctx.fillStyle = 'rgba(208,220,232,0.35)';
+  ctx.fillText('schematic · not to scale', W - 12, H - 12);
+  ctx.restore();
+}
+var labelDust = null;
+
+/* ── loop ── */
+var last = null;
+function frame(ts) {
+  if (last === null) last = ts;
+  var dt = Math.min(0.05, (ts - last) / 1000); last = ts;
+  if (playing && W > 0) {
+    var sim = dt * speed, n = Math.ceil(sim / (1 / 45));
+    for (var i = 0; i < n; i++) step(sim / n);
+  }
+  if (W > 0) render();
+  requestAnimationFrame(frame);
+}
+
+/* ── controls ── */
+var pbtn = document.getElementById('pbtn');
+pbtn.addEventListener('click', function() {
+  playing = !playing;
+  this.innerHTML = playing ? '&#9646;&#9646; Pause' : '&#9654; Play';
+  this.classList.toggle('active', playing);
+});
+document.getElementById('spd').addEventListener('input', function() {
+  speed = parseFloat(this.value);
+  document.getElementById('spdv').textContent = speed.toFixed(2) + '×';
+});
+document.getElementById('act').addEventListener('input', function() {
+  activity = parseFloat(this.value);
+  document.getElementById('actv').textContent = activity.toFixed(2);
+});
+document.getElementById('obtn').addEventListener('click', function() {
+  outbursts = !outbursts;
+  this.textContent = 'Outbursts: ' + (outbursts ? 'on' : 'off');
+  this.classList.toggle('active', outbursts);
+});
+document.getElementById('orb').addEventListener('input', function() {
+  skyTarget = parseFloat(this.value);
+  document.getElementById('orbv').innerHTML =
+    skyTarget > 0.02 ? '&#8593; ' + skyTarget.toFixed(2) :
+    skyTarget < -0.02 ? '&#8595; ' + (-skyTarget).toFixed(2) : 'edge-on';
+});
+document.getElementById('sbtn').addEventListener('click', function() {
+  starRight = !starRight;
+  this.textContent = 'Star: ' + (starRight ? 'right' : 'left');
+  labelDust = null;
+  resize();
+});
+document.getElementById('lbtn').addEventListener('click', function() {
+  labels = !labels;
+  this.textContent = 'Labels: ' + (labels ? 'on' : 'off');
+  this.classList.toggle('active', labels);
+});
+
+setTimeout(function() { resize(); requestAnimationFrame(frame); }, 40);
+</script>
+</body>
+</html>
